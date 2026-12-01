@@ -100,6 +100,7 @@ public sealed class MainWindow : Window
             Phase.Farming => ("фарм FATE", Ui.Gem),
             Phase.Stopping => ("завершаю FATE", Ui.Warn),
             Phase.Buying => ("покупки", Ui.Accent),
+            Phase.Retainers => ("ретейнеры", Ui.Accent),
             Phase.GcFarming => ("фарм печатей GC", Ui.Warn),
             Phase.ScripFarming => ("фарм скриптов", Ui.Warn),
             Phase.MobFarming => ("фарм мобов", Ui.Bad),
@@ -1169,6 +1170,13 @@ public sealed class MainWindow : Window
             ImGui.TextColored(Ui.Muted, "Включается сам после прогона, где Vulcan что-то не скрафтил; выключается после удачного прогона или новой корзины.");
             var ret = c.UseRetainers;
             if (ImGui.Checkbox("Брать материалы у ретейнеров (нужен Allagan Tools)", ref ret)) { c.UseRetainers = ret; p.SaveConfig(); }
+            var first = c.RetainersFirst;
+            if (ImGui.Checkbox("Первым делом забрать у ретейнеров (идёт к колоколу откуда угодно)", ref first)) { c.RetainersFirst = first; p.SaveConfig(); }
+            ImGui.TextColored(Ui.Muted, "До фарма и покупок: если у ретейнеров есть нужное, а колокола рядом нет — «/li inn» (Lifestream), потом забор через Vulcan.");
+            ImGui.SetNextItemWidth(120);
+            var stall = c.StallMinutes;
+            if (ImGui.InputInt("Сторож: минут без прогресса до перезапуска фазы", ref stall)) { c.StallMinutes = Math.Clamp(stall, 2, 120); p.SaveConfig(); }
+            ImGui.TextColored(Ui.Muted, "Если в фазе ничего не меняется (сумка, валюта, позиция, статус) — один перезапуск, потом пропуск фазы. Фарм FATE ждёт минимум 25 мин, печати GC 20, мобы 15.");
             var toggle = c.ToggleArtisan;
             if (ImGui.Checkbox("Выключать Artisan на время крафта", ref toggle)) { c.ToggleArtisan = toggle; p.SaveConfig(); }
             ImGui.BeginDisabled(!c.ToggleArtisan);

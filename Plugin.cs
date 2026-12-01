@@ -53,6 +53,10 @@ public sealed class Configuration : IPluginConfiguration
     public bool CraftAfterBuying { get; set; } = true;
     /// <summary>Let Vulcan take materials from retainers (its "Retainer restock", needs Allagan Tools).</summary>
     public bool UseRetainers { get; set; } = true;
+    /// <summary>Before farming or buying anything, go to a summoning bell (Lifestream "/li inn" if none is near) and take the cart's materials from the retainers.</summary>
+    public bool RetainersFirst { get; set; } = true;
+    /// <summary>Minutes without any progress before the watchdog retries a phase (and then skips it).</summary>
+    public int StallMinutes { get; set; } = 8;
     /// <summary>Unload Artisan for Vulcan's crafting (Vulcan refuses to craft while it is loaded)…</summary>
     public bool ToggleArtisan { get; set; } = true;
     /// <summary>…and load it again afterwards.</summary>
@@ -137,7 +141,7 @@ public sealed class CartEntry
     public int Crafts { get; set; }
 }
 
-public enum Phase { Idle, Preparing, Farming, Stopping, GcFarming, ScripFarming, Buying, AfgBuying, MobFarming, Crafting, Done, Failed }
+public enum Phase { Idle, Retainers, Preparing, Farming, Stopping, GcFarming, ScripFarming, Buying, AfgBuying, MobFarming, Crafting, Done, Failed }
 
 /// <summary>A material Vulcan will buy from a vendor: target is the bag count to reach.</summary>
 public sealed record VendorBuy(uint ItemId, string Name, int Units, int Target, bool ForGemstones);
@@ -186,8 +190,14 @@ public sealed class Plugin : IDalamudPlugin
     internal List<string> Warnings { get; } = new();
     internal ZoneChoice? Zone { get; private set; }
 
-    internal bool Running => Phase is Phase.Preparing or Phase.Farming or Phase.Stopping or Phase.GcFarming or Phase.ScripFarming or Phase.Buying or Phase.AfgBuying or Phase.MobFarming or Phase.Crafting;
+    internal bool Running => Phase is Phase.Retainers or Phase.Preparing or Phase.Farming or Phase.Stopping or Phase.GcFarming or Phase.ScripFarming or Phase.Buying or Phase.AfgBuying or Phase.MobFarming or Phase.Crafting;
     internal ScripFarm Scrips { get; private set; } = null!;
+    internal RetainerFetch Retainers { get; private set; } = null!;
+    private readonly Watchdog watchdog = new();
+    /// <summary>Batch number whose retainer fetch is done (-1: none yet).</summary>
+    private int retainerBatch = -1;
+    /// <summary>Watchdog gave up on the vendor list: TickBuying goes straight to what comes after it.</summary>
+    private bool vendorGaveUp;
     /// <summary>Scrip kinds still to farm for the cart, and whether the run is a standalone farm from the Scrips tab.</summary>
     private readonly Queue<(ScripKind Kind, int Target)> scripQueue = new();
     private bool scripStandalone, scripsDone, scripQueued;
@@ -268,6 +278,7 @@ public sealed class Plugin : IDalamudPlugin
         }
         Instance = this;
         Leveler = new Leveler(this);
+        Retainers = new RetainerFetch(this);
         Gc = new GcFarm(this);
         Scrips = new ScripFarm(this);
         englishItems = Data.GetExcelSheet<Item>(ClientLanguage.English);
@@ -859,6 +870,8 @@ public sealed class Plugin : IDalamudPlugin
             return;
         }
         BeginRun();
+        watchdog.Reset();
+        retainerBatch = -1;
         if (!DecideBatches()) return;
         RunBatch();
     }
@@ -874,6 +887,15 @@ public sealed class Plugin : IDalamudPlugin
         scripQueued = false;
         scripQueue.Clear();
         Recalculate();
+        if (Config.RetainersFirst && retainerBatch != BatchNo && IsLoaded(GatherBuddy))
+        {
+            retainerBatch = BatchNo;
+            if (Retainers.Begin(RetainerNeeds()))
+            {
+                SetStatus(Phase.Retainers, Retainers.Now);
+                return;
+            }
+        }
         if (Plan.Gems == 0 || Gems >= Target || !Config.BuyFromVendors)
         {
             EnterBuying();
@@ -921,6 +943,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (Farming) Run("/afg stop");
         if (Phase == Phase.Buying) Vulcan.StopVendor();
+        if (Phase == Phase.Retainers) Retainers.Stop();
         if (Phase == Phase.GcFarming) Run("/autoduty stop");
         if (Phase == Phase.ScripFarming) Scrips.Stop();
         ResetBatches();
@@ -997,6 +1020,7 @@ public sealed class Plugin : IDalamudPlugin
             return;
         }
         vendorStarted = false;
+        vendorGaveUp = false;
         phaseStartedAt = DateTime.UtcNow;
         SetStatus(Phase.Buying, $"Vulcan закупает у вендоров: {string.Join(", ", VendorBuys.Where(v => accepted.Contains(v.ItemId)).Select(v => $"{v.Name} x{v.Units}"))}.");
     }
@@ -1046,6 +1070,7 @@ public sealed class Plugin : IDalamudPlugin
             if (Vulcan.ShowMaterialsWindow() || DateTime.UtcNow > materialsUntil) materialsUntil = DateTime.MinValue;
         }
         RecordCrafterStats();
+        if (Phase == Phase.Retainers) Retainers.FrameTick();
         if (!Running && !Leveler.Running) return;
         var now = DateTime.UtcNow;
         if (now < nextTick) return;
@@ -1073,11 +1098,118 @@ public sealed class Plugin : IDalamudPlugin
                     else EnterBuying();
                 }
                 break;
+            case Phase.Retainers:
+                Retainers.Tick(now);
+                Status = Retainers.Now;
+                if (!Retainers.Running) RunBatch();
+                break;
             case Phase.Buying: TickBuying(now); break;
             case Phase.AfgBuying: TickAfgBuying(now); break;
             case Phase.MobFarming: TickMobFarming(now); break;
             case Phase.Crafting: TickCrafting(now); break;
         }
+
+        if (Running)
+        {
+            var (act, stalled) = watchdog.Observe(now, Phase, ProgressSignature(), Config.StallMinutes);
+            if (act != Watchdog.Action.None) HandleStall(now, act, stalled);
+        }
+    }
+
+    // ---------------------------------------------------------------- watchdog
+
+    /// <summary>Everything that moves when a phase makes progress (see <see cref="Watchdog"/>).</summary>
+    private string ProgressSignature()
+    {
+        var ids = new HashSet<uint>(Materials.Select(m => m.ItemId));
+        foreach (var v in VendorBuys) ids.Add(v.ItemId);
+        foreach (var c in EffectiveCart()) ids.Add(Planner.RecipeItem(c.RecipeId));
+        var bags = ids.Sum(id => (long)BagCount(id));
+        var pos = Objects.LocalPlayer?.Position;
+        var where = pos is { } v3 ? $"{(int)(v3.X / 3)},{(int)(v3.Y / 3)},{(int)(v3.Z / 3)}" : "-";
+        var outside = Phase switch
+        {
+            Phase.Buying => Vulcan.VendorStatus,
+            Phase.Crafting => Vulcan.CraftingState + "|" + VulcanLink.AutoGatherStatus() + "|" + Vulcan.QueueProgress(),
+            Phase.MobFarming => Hunter.Status(),
+            _ => "",
+        };
+        return $"{Status}|{bags}|{Gems}|{GemCount()}|{where}|{ClientState.TerritoryType}|{outside}";
+    }
+
+    /// <summary>No progress for the phase's limit: retry it once, then skip to what comes after it.</summary>
+    private void HandleStall(DateTime now, Watchdog.Action act, TimeSpan stalled)
+    {
+        var retry = act == Watchdog.Action.Retry;
+        var msg = $"Нет прогресса {(int)stalled.TotalMinutes} мин в фазе «{PhaseName(Phase)}» — "
+                  + (retry ? "перезапускаю её." : "пропускаю, иду дальше.");
+        Print(msg);
+        LogRun(Phase, msg);
+        switch (Phase)
+        {
+            case Phase.Retainers:
+                Retainers.Stop(retry ? "Забор у ретейнеров завис — иду дальше без него." : "Забор у ретейнеров завис — иду дальше без него.");
+                break; // the next tick sees it stopped and goes on with the batch
+            case Phase.Preparing:
+            case Phase.Farming:
+            case Phase.Stopping when afterStop != Phase.Crafting:
+                Run("/afg stop");
+                if (retry && Phase != Phase.Stopping) { Run("/afg start"); break; }
+                afg.Restore();
+                EnterBuying();
+                break;
+            case Phase.Stopping:
+            case Phase.AfgBuying:
+                Run("/afg stop");
+                if (retry && Phase == Phase.AfgBuying) { Run("/afg start"); break; }
+                afg.Restore();
+                EnterMobFarming();
+                break;
+            case Phase.GcFarming:
+                Run("/autoduty stop");
+                if (retry) { Gc.Begin(); break; }
+                Gc.Abort("Фарм печатей GC завис — покупаю, на что хватает.");
+                EnterBuying();
+                break;
+            case Phase.ScripFarming:
+                Scrips.Stop(); // the next tick sees it stopped and goes on to the purchases
+                break;
+            case Phase.Buying:
+                Vulcan.StopVendor();
+                if (retry) { vendorStarted = false; phaseStartedAt = now; }
+                else vendorGaveUp = true; // TickBuying reports what is missing and goes on
+                break;
+            case Phase.MobFarming:
+                Hunter.SetAutoHunt(false);
+                if (retry) { Hunter.SetAutoHunt(true); break; }
+                Hunter.Restore();
+                RestoreRsr();
+                EnterCrafting();
+                break;
+            case Phase.Crafting when gatherOnly:
+                ScripFarm.SetAutoGather(false);
+                FinishGatherOnly();
+                break;
+            case Phase.Crafting:
+                // Restarting Vulcan's queue could craft the cart twice, so a stuck craft is only stopped (second time):
+                // the report then lists what is missing and resume mode finishes the rest on the next start.
+                if (retry) break;
+                Vulcan.StopCrafting();
+                break;
+        }
+    }
+
+    /// <summary>Total amounts the cart needs of every material and precraft (the tree without the cart lines).</summary>
+    private Dictionary<uint, int> RetainerNeeds()
+    {
+        var needs = new Dictionary<uint, int>();
+        void Walk(TreeNode n)
+        {
+            if (!n.IsCartLine) needs[n.ItemId] = needs.GetValueOrDefault(n.ItemId) + n.Need;
+            foreach (var c in n.Children) Walk(c);
+        }
+        foreach (var r in CraftTree.Build(this)) Walk(r);
+        return needs;
     }
 
     private void TickPreparing(DateTime now)
@@ -1155,7 +1287,7 @@ public sealed class Plugin : IDalamudPlugin
             }
         }
 
-        if (Vulcan.VendorBusy || now - phaseStartedAt < TimeSpan.FromSeconds(3))
+        if (!vendorGaveUp && (Vulcan.VendorBusy || now - phaseStartedAt < TimeSpan.FromSeconds(3)))
         {
             var vs = Vulcan.VendorStatus;
             Status = "Vulcan закупает у вендоров" + (vs.Length > 0 ? $": {vs}" : "…");
@@ -1535,6 +1667,7 @@ public sealed class Plugin : IDalamudPlugin
         var farmNeeded = Plan.Gems > 0 && Gems < Target;
         var steps = new List<(string, int)>
         {
+            ("Ретейнеры", Phase == Phase.Retainers ? 1 : !Config.RetainersFirst ? -1 : Running || Phase == Phase.Done ? 2 : 0),
             ("Фарм биколоров", Phase is Phase.Preparing or Phase.Farming or Phase.Stopping && afterStop == Phase.Buying ? 1
                 : Phase is Phase.Buying or Phase.AfgBuying or Phase.Crafting or Phase.Done ? 2 : farmNeeded ? 0 : -1),
             ("Фарм печатей GC (AutoDuty)", Phase == Phase.GcFarming ? 1
@@ -1570,6 +1703,8 @@ public sealed class Plugin : IDalamudPlugin
 
         switch (Phase)
         {
+            case Phase.Retainers:
+                return (Retainers.Now, Upcoming(toBuy, crafts, ItemList, Plan.Gems > 0 && Gems < Target));
             case Phase.Preparing:
                 return ("Готовлю фарм: класс и зона в Auto FATE Grind…", Upcoming(toBuy, crafts, ItemList));
             case Phase.Farming:
@@ -1928,6 +2063,7 @@ public sealed class Plugin : IDalamudPlugin
         Phase.Farming => "фарм FATE",
         Phase.Stopping => "остановка AFG",
         Phase.GcFarming => "печати GC",
+        Phase.Retainers => "ретейнеры",
         Phase.ScripFarming => "скрипы",
         Phase.Buying => "покупки",
         Phase.AfgBuying => "биколоры (AFG)",

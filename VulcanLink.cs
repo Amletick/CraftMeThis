@@ -51,6 +51,9 @@ public sealed class VulcanLink
     private object? Static(string name) => gb!.GetProperty(name, Any)?.GetValue(null);
     private Type T(string name) => asm!.GetType(name, true)!;
 
+    /// <summary>A GatherBuddy type by full name (null when GatherBuddy is not loaded or the type is gone).</summary>
+    internal Type? GbrType(string fullName) => Ready(out _) ? asm!.GetType(fullName, false) : null;
+
     // ---------------------------------------------------------------- vendors
 
     /// <summary>Whether Vulcan can buy the item from some vendor (gil, GC, scrips, gemstones…). Cached.</summary>

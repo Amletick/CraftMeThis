@@ -107,6 +107,18 @@ Commands: `/craftme plan`, `/craftme start`, `/craftme stop`.
 
 Teamcraft amounts are items, so they are converted to crafts using the recipe yield.
 
+
+## Retainers first and the watchdog
+
+- **Retainers first** (on by default): before any farming or buying, CraftMeThis asks Vulcan what the retainers hold
+  of the cart's materials and precrafts. If anything is there and no summoning bell is in reach, it sends the
+  character to an inn room with Lifestream (`/li inn`), then runs Vulcan's own retainer withdrawal on just those
+  items. Vulcan by itself only finds a bell that is already near the character. Retainer contents come from Allagan Tools.
+- **Watchdog** on every phase: if nothing changes (bags, gemstones, position, zone, the phase's status and the other
+  plugin's status) for the limit (default 8 min; FATE farm 25, GC seals 20, mob farm 15), the phase is restarted once
+  and then skipped. A stuck craft is only stopped (never restarted, which could craft the cart twice); resume mode
+  then finishes the rest.
+
 ## Requirements and limits
 
 - Combat inside AFG and AutoDuty needs **BossMod (Veyn) or BossMod Reborn** — either works (same `BossMod.*` IPC). Keep only one enabled; if Reborn crashes the game, use Veyn's BossMod.

@@ -113,6 +113,9 @@ public sealed class GcFarm
         Now = now;
     }
 
+    /// <summary>Watchdog: give up on the seal farm and let the run go on.</summary>
+    public void Abort(string why) => Finish(why);
+
     private void Finish(string why)
     {
         Finished = true;
