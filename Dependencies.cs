@@ -9,7 +9,8 @@ using Dalamud.Plugin;
 namespace CraftMeThis;
 
 /// <summary>A plugin CraftMeThis works with: where it comes from, what for, and what to set up in it.</summary>
-public sealed record Dependency(string Name, string InternalName, string? Repo, string UsedFor, bool Optional, string[] Notes);
+/// <param name="Group">Interchangeable plugins share a group: any one of them loaded is enough (BossMod / BossMod Reborn).</param>
+public sealed record Dependency(string Name, string InternalName, string? Repo, string UsedFor, bool Optional, string[] Notes, string? Group = null);
 
 /// <summary>
 /// The Dependencies tab: plugin status, adding custom repositories and installing plugins. Dalamud has no public API for
@@ -34,14 +35,14 @@ public sealed class Dependencies
         new("Auto FATE Grind", "AutoFateGrind", "https://grindless.pages.dev/repo.json", "фарм биколоров (FATE), автоуровень до 15", false, new[]
         {
             "Зону, фильтр уровней, свои покупки и очередь классов CraftMeThis ставит на время запуска и потом возвращает.",
-            "Бой и уклонение — через BossMod Reborn, его пресет «Auto FATE Grind» AFG создаёт сам.",
+            "Бой и уклонение — через BossMod (Veyn) или BossMod Reborn, его пресет «Auto FATE Grind» AFG создаёт сам.",
             "Для автоуровня 1–14: выбери зоны в окне /afg.",
         }),
         new("AutoDuty", "AutoDuty", "https://puni.sh/api/repository/erdelf", "печати GC (данжи + сдача), автоуровень 15+", false, new[]
         {
             "Сдача лута в GC (/autoduty gcturnin) требует ранг GC 6+ и AutoRetainer.",
             "Режим прокачки: Support до 70, с 71 можно Trust (Trust_Solo/Trust_Group) — выбирается в настройках CraftMeThis.",
-            "Нужен vnavmesh и BossMod Reborn.",
+            "Нужен vnavmesh и BossMod (Veyn) или BossMod Reborn.",
         }),
         new("Hunter", "HunterV2", "https://raw.githubusercontent.com/t3knical/DalamudPlugins/main/repo.json", "фарм дропа с мобов", false, new[]
         {
@@ -53,11 +54,18 @@ public sealed class Dependencies
         {
             "Target → Engage settings: по умолчанию «All targets when solo in duty» — в открытом мире свежих мобов не бьёт; CraftMeThis переключает на время фарма мобов.",
         }),
-        new("BossMod Reborn", "BossModReborn", CombatReborn, "бой в AFG и AutoDuty", false, new[]
+        new("BossMod (Veyn)", "BossMod", "https://puni.sh/api/repository/veyn", "бой в AFG и AutoDuty — нужен он ИЛИ BossMod Reborn", false, new[]
         {
-            "AFG и AutoDuty управляют им сами через свои пресеты (IPC у Reborn тот же, что у BossMod).",
-            "Не держи одновременно включённым обычный BossMod (Veyn) — они конфликтуют.",
-        }),
+            "Подходит любой из двух: AFG и AutoDuty обращаются к нему по одному и тому же IPC «BossMod.*».",
+            "Если BossMod Reborn у тебя крашит игру — ставь этот, а Reborn выключи.",
+            "Включённым должен быть только один из двух — вместе они конфликтуют.",
+        }, Group: "bossmod"),
+        new("BossMod Reborn", "BossModReborn", CombatReborn, "бой в AFG и AutoDuty — нужен он ИЛИ BossMod (Veyn)", false, new[]
+        {
+            "Подходит любой из двух: IPC у Reborn тот же, что у BossMod, AFG и AutoDuty работают с обоими.",
+            "У некоторых Reborn вызывает краши — тогда выключи его и поставь BossMod (Veyn).",
+            "Включённым должен быть только один из двух — вместе они конфликтуют.",
+        }, Group: "bossmod"),
         new("vnavmesh", "vnavmesh", "https://puni.sh/api/repository/veyn", "передвижение (Vulcan, AFG, AutoDuty, Hunter)", false, new[]
         {
             "После установки дождись построения навмеша в зоне (/vnav).",
@@ -106,6 +114,10 @@ public sealed class Dependencies
         var p = Plugin.Pi.InstalledPlugins.FirstOrDefault(x => x.InternalName == d.InternalName);
         return p == null ? State.Missing : p.IsLoaded ? State.Loaded : State.Disabled;
     }
+
+    /// <summary>The other plugin of the same group that is loaded right now (it covers this one), or null.</summary>
+    public static Dependency? LoadedPartner(Dependency d) =>
+        d.Group == null ? null : All.FirstOrDefault(o => o != d && o.Group == d.Group && StatusOf(o) == State.Loaded);
 
     private static Assembly DalamudAsm => typeof(IDalamudPluginInterface).Assembly;
 

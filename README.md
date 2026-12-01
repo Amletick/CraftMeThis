@@ -109,6 +109,8 @@ Teamcraft amounts are items, so they are converted to crafts using the recipe yi
 
 ## Requirements and limits
 
+- Combat inside AFG and AutoDuty needs **BossMod (Veyn) or BossMod Reborn** — either works (same `BossMod.*` IPC). Keep only one enabled; if Reborn crashes the game, use Veyn's BossMod.
+
 - GatherBuddy Reborn (tested with 7.5.6.1); Auto FATE Grind (2.24) when gemstones are needed; AutoDuty (0.0.0.399) for GC seals; Hunter (HunterV2 1.4.5.3, needs vnavmesh, Rotation Solver Reborn, Lifestream) for mob drops.
 - Neither of them has IPC for this. CraftMeThis calls Vulcan's `VendorBuyListManager`, `CraftingListManager` and
   `CraftingGatherBridge`, and edits AFG's `Plugin.Cfg`, all through reflection. An update of either plugin can break

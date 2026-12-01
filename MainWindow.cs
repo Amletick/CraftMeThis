@@ -743,13 +743,22 @@ public sealed class MainWindow : Window
             ImGui.TextColored(Ui.Muted, dep.UsedFor);
             ImGui.TableNextColumn();
             var st = Dependencies.StatusOf(dep);
+            var partner = Dependencies.LoadedPartner(dep);
             var (label, color) = st switch
             {
+                // Both of an either-or pair enabled (BossMod + BossMod Reborn): they conflict.
+                Dependencies.State.Loaded when partner != null => ("конфликт", Ui.Bad),
                 Dependencies.State.Loaded => ("работает", Ui.Good),
+                // The other one of the pair is running, so this one is not needed.
+                _ when partner != null => ("не нужен", Ui.Muted),
                 Dependencies.State.Disabled => ("выключен", Ui.Warn),
                 _ => ("не установлен", dep.Optional ? Ui.Muted : Ui.Bad),
             };
             Ui.Pill(label, color);
+            if (partner != null && ImGui.IsItemHovered())
+                ImGui.SetTooltip(st == Dependencies.State.Loaded
+                    ? $"Включены оба: {dep.Name} и {partner.Name}. Оставь один, второй выключи в /xlplugins."
+                    : $"Вместо него работает {partner.Name} — этого достаточно.");
             ImGui.TableNextColumn();
             ImGui.BeginDisabled(d.Busy);
             if (st == Dependencies.State.Missing)
