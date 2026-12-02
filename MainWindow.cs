@@ -826,6 +826,23 @@ public sealed class MainWindow : Window
         ImGui.SetNextItemWidth(120);
         var target = c.LevelTarget;
         if (ImGui.InputInt("До уровня", ref target)) { c.LevelTarget = Math.Clamp(target, 2, 100); p.SaveConfig(); }
+        var all = c.LevelAllClasses;
+        ImGui.BeginDisabled(lv.Running);
+        if (ImGui.Checkbox("Качать все имеющиеся классы ступенями", ref all)) { c.LevelAllClasses = all; p.SaveConfig(); }
+        ImGui.EndDisabled();
+        if (c.LevelAllClasses)
+        {
+            ImGui.SetNextItemWidth(120);
+            var from = c.LevelAllFrom;
+            if (ImGui.InputInt("Первая ступень", ref from)) { c.LevelAllFrom = Math.Clamp(from, 2, 100); p.SaveConfig(); }
+            ImGui.SetNextItemWidth(120);
+            var step = c.LevelAllStep;
+            if (ImGui.InputInt("Шаг ступени", ref step)) { c.LevelAllStep = Math.Clamp(step, 1, 50); p.SaveConfig(); }
+            ImGui.TextColored(Ui.Muted, $"Все классы с гирсетом — до {c.LevelAllFrom}, потом все до {c.LevelAllFrom + c.LevelAllStep} … до {c.LevelTarget}. Порядок — как во вкладке «Классы». Без гирсета класс не берётся.");
+            var roster = lv.Roster();
+            ImGui.TextColored(Ui.Muted, roster.Count == 0 ? "Классов с гирсетами нет."
+                : string.Join("  ·  ", roster.Select(j => $"{j.Abbr} {Jobs.Level(j)}")) + (lv.Tier > 0 ? $"   (ступень {lv.Tier})" : ""));
+        }
         ImGui.SetNextItemWidth(160);
         if (ImGui.BeginCombo("Режим с 71 (Trust)", c.LevelTrustMode))
         {

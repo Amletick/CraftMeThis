@@ -41,6 +41,12 @@ public sealed class Jobs
 
     private readonly Dictionary<uint, uint> parent = new();
 
+    /// <summary>All combat classes and jobs (base classes included).</summary>
+    public IEnumerable<JobInfo> AllCombat => anyCombat.Values;
+
+    /// <summary>The base class a class or job belongs to (its own id for a job without one, e.g. DRK).</summary>
+    public uint LineOf(uint id) => parent.TryGetValue(id, out var p) ? p : id;
+
     /// <summary>A base class and its job are one line (GLA → PLD after the job quest at 30): same base class.</summary>
     public bool SameLine(uint a, uint b) =>
         a == b || (parent.TryGetValue(a, out var pa) && parent.TryGetValue(b, out var pb) && pa == pb);

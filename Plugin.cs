@@ -91,6 +91,10 @@ public sealed class Configuration : IPluginConfiguration
     public bool RsrEngageAll { get; set; } = true;
     // Auto-leveling (beta) — see Leveler.
     public int LevelTarget { get; set; } = 100;
+    /// <summary>Level every class with a gearset in steps: all to the first step, then all +10, … up to LevelTarget.</summary>
+    public bool LevelAllClasses { get; set; }
+    public int LevelAllFrom { get; set; } = 50;
+    public int LevelAllStep { get; set; } = 10;
     public string LevelTrustMode { get; set; } = "Trust_Group";
     public int LevelGcFreeSlots { get; set; } = 25;
     public int LevelQuestIdleSeconds { get; set; } = 45;

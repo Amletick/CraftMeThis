@@ -167,6 +167,67 @@ public sealed class Leveler
 
     private static bool QuestCrossed(int from, int to) => QuestLevels.Any(l => l > from && l <= to);
 
+    // ---------------------------------------------------------------- "all classes" in steps
+
+    /// <summary>Current step of the all-classes mode (e.g. 50, then 60, …); 0 outside that mode.</summary>
+    public int Tier { get; private set; }
+
+    /// <summary>Steps: LevelAllFrom, +LevelAllStep, … and LevelTarget as the last one.</summary>
+    private IEnumerable<int> Tiers()
+    {
+        var step = Math.Max(1, C.LevelAllStep);
+        var top = Math.Clamp(C.LevelTarget, 2, 100);
+        for (var t = Math.Clamp(C.LevelAllFrom, 2, top); t < top; t += step) yield return t;
+        yield return top;
+    }
+
+    /// <summary>
+    /// One class per line that has a gearset: the job if its gearset exists (PLD rather than GLA), else the base class.
+    /// Ordered by the job priority list (Jobs tab), then by id.
+    /// </summary>
+    public List<JobInfo> Roster()
+    {
+        var withGear = p.Jobs.AllCombat.Where(j => Jobs.Gearset(j.Id) >= 0).ToList();
+        var order = C.Jobs.Select((pref, i) => (pref.JobId, i)).ToDictionary(x => x.JobId, x => x.i);
+        int Rank(JobInfo j) => order.TryGetValue(j.Id, out var i) ? i
+            : withGear.Where(o => p.Jobs.SameLine(o.Id, j.Id) && order.ContainsKey(o.Id)).Select(o => order[o.Id]).DefaultIfEmpty(1000).Min();
+        return withGear.GroupBy(j => p.Jobs.LineOf(j.Id))
+                       .Select(g => g.OrderByDescending(j => p.Jobs.Get(j.Id) != null).First())
+                       .OrderBy(Rank).ThenBy(j => j.Id).ToList();
+    }
+
+    /// <summary>The lowest step some class is still below, and the class to level for it (the current one if it qualifies).</summary>
+    private (JobInfo Job, int Tier)? PickNext()
+    {
+        var roster = Roster();
+        foreach (var t in Tiers())
+        {
+            var below = roster.Where(j => PlayerLevel(j.Id) < t).ToList();
+            if (below.Count == 0) continue;
+            var keep = below.FirstOrDefault(j => p.Jobs.SameLine(j.Id, jobId));
+            return (keep ?? below[0], t);
+        }
+        return null;
+    }
+
+    /// <summary>All-classes mode: switch to the next class (or the next step); false when every class is done.</summary>
+    private bool AdvanceRoster()
+    {
+        if (PickNext() is not { } next) return false;
+        var switching = !p.Jobs.SameLine(next.Job.Id, jobId);
+        if (next.Tier != Tier) Say($"Ступень {next.Tier}: качаю все классы до {next.Tier}.");
+        Tier = next.Tier;
+        if (switching)
+        {
+            Say($"{p.Jobs.GetAny(jobId)?.Abbr} готов для ступени — переключаюсь на {next.Job.Abbr} {PlayerLevel(next.Job.Id)} → {Tier}.");
+            jobId = next.Job.Id;
+            lastQuestLevel = 0;
+            equipTries = 0;
+            lineCache.Clear();
+        }
+        return true;
+    }
+
     // ---------------------------------------------------------------- quests of the class line (Questionable IPC)
 
     private List<(string Id, string Name, int Level)> questQueue = new();
@@ -239,6 +300,17 @@ public sealed class Leveler
     {
         if (Running) return;
         jobId = Jobs.CurrentJob();
+        Tier = 0;
+        if (C.LevelAllClasses)
+        {
+            if (PickNext() is not { } first)
+            {
+                Say($"Все классы с гирсетами уже {C.LevelTarget}+ — качать нечего.");
+                return;
+            }
+            jobId = first.Job.Id;
+            Tier = first.Tier;
+        }
         var job = p.Jobs.GetAny(jobId);
         if (job == null)
         {
@@ -311,9 +383,11 @@ public sealed class Leveler
                     lastQuestLevel = lvl;
                     Go(Step.QuestNext, "");
                 }
-                else if (lvl >= C.LevelTarget)
+                else if (lvl >= (C.LevelAllClasses && Tier > 0 ? Tier : C.LevelTarget))
                 {
-                    Stop($"Готово: {p.Jobs.GetAny(jobId)?.Abbr} {lvl}.");
+                    if (!C.LevelAllClasses) { Stop($"Готово: {p.Jobs.GetAny(jobId)?.Abbr} {lvl}."); return; }
+                    if (!AdvanceRoster()) { Stop($"Готово: все классы с гирсетами — {C.LevelTarget}."); return; }
+                    Go(Step.Decide, ""); // Decide puts the next class's gearset on
                 }
                 else if (lvl < 15)
                 {
