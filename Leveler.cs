@@ -62,7 +62,7 @@ public sealed class Leveler
 
     private static int PlayerLevel(uint jobId)
     {
-        var info = Plugin.Instance?.Jobs.Get(jobId);
+        var info = Plugin.Instance?.Jobs.GetAny(jobId);
         return info == null ? 0 : Jobs.Level(info);
     }
 
@@ -179,7 +179,7 @@ public sealed class Leveler
     {
         if (Running) return;
         jobId = Jobs.CurrentJob();
-        var job = p.Jobs.Get(jobId);
+        var job = p.Jobs.GetAny(jobId);
         if (job == null)
         {
             Say("Нужна боевая профа (не лимитированная). Стоп.");
@@ -204,10 +204,20 @@ public sealed class Leveler
     {
         if (!Running) return;
         SampleMovement();
-        if (Jobs.CurrentJob() != jobId && step is Step.Decide or Step.Pause)
+        var current = Jobs.CurrentJob();
+        if (current != jobId && step is Step.Decide or Step.Pause)
         {
-            Stop("Профа сменилась — стоп.");
-            return;
+            // GLA → PLD after the job quest is the same line: keep leveling the job.
+            if (current != 0 && p.Jobs.SameLine(current, jobId) && p.Jobs.GetAny(current) is { } job)
+            {
+                Say($"Класс стал джобой: теперь качаю {job.Abbr} {Level()}.");
+                jobId = current;
+            }
+            else
+            {
+                Stop("Профа сменилась — стоп.");
+                return;
+            }
         }
 
         switch (step)
@@ -227,7 +237,7 @@ public sealed class Leveler
                 }
                 else if (lvl >= C.LevelTarget)
                 {
-                    Stop($"Готово: {p.Jobs.Get(jobId)?.Abbr} {lvl}.");
+                    Stop($"Готово: {p.Jobs.GetAny(jobId)?.Abbr} {lvl}.");
                 }
                 else if (lvl < 15)
                 {
@@ -408,6 +418,6 @@ public sealed class Leveler
             Go(Step.RetryEquip, "Никуда не пускает — надеваю рекомендуемый шмот и пробую снова.");
             return;
         }
-        Stop($"Стоп: ни в один данж для {p.Jobs.Get(jobId)?.Abbr} {Level()} не пустило даже после смены шмота. Скорее всего, не хватает item level.");
+        Stop($"Стоп: ни в один данж для {p.Jobs.GetAny(jobId)?.Abbr} {Level()} не пустило даже после смены шмота. Скорее всего, не хватает item level.");
     }
 }
