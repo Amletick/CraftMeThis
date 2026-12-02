@@ -26,7 +26,7 @@ public sealed class Leveler
 
     private enum Step
     {
-        Decide, QuestStart, Quests, QuestStop, Fates, FateStop, DungeonCfg, DungeonRun, DungeonEnter, DungeonIn,
+        Decide, QuestStart, QuestNext, Quests, QuestStop, Fates, FateStop, DungeonCfg, DungeonRun, DungeonEnter, DungeonIn,
         DungeonLeave, AfterEquip, AfterTurnIn, AfterEquip2, RetryEquip, Pause,
     }
 
@@ -122,7 +122,7 @@ public sealed class Leveler
     private void Stop(string why)
     {
         Running = false;
-        Cmd("/qst stop");
+        QStop();
         if (!GcFarm.AutoDutyStopped()) Cmd("/autoduty stop");
         Say(why);
         p.LevelerFinished(why);
@@ -167,6 +167,66 @@ public sealed class Leveler
 
     private static bool QuestCrossed(int from, int to) => QuestLevels.Any(l => l > from && l <= to);
 
+    // ---------------------------------------------------------------- quests of the class line (Questionable IPC)
+
+    private List<(string Id, string Name, int Level)> questQueue = new();
+    private readonly HashSet<string> questTried = new();
+    private (string Id, string Name, int Level) currentQuest;
+    private int equipTries;
+    private uint lineCacheJob;
+    private List<(string Id, string Name, int Level)> lineCache = new();
+
+    private static bool Q(string ipc, string questId)
+    {
+        try { return Plugin.Pi.GetIpcSubscriber<string, bool>(ipc).InvokeFunc(questId); }
+        catch { return false; }
+    }
+
+    private static bool QRunning()
+    {
+        try { return Plugin.Pi.GetIpcSubscriber<bool>("WigglyQuest.IsRunning").InvokeFunc(); }
+        catch { return false; }
+    }
+
+    private static void QStop()
+    {
+        try { Plugin.Pi.GetIpcSubscriber<string, bool>("WigglyQuest.Stop").InvokeFunc("CraftMeThis"); }
+        catch { Plugin.Commands.ProcessCommand("/qst stop"); }
+    }
+
+    /// <summary>
+    /// Class and job quests of the leveled line (GLA + PLD, ACN + SMN + SCH…): quests whose "who can accept" category
+    /// holds only classes of this line. Role quests (shared by several jobs) and relic quests are left out.
+    /// Questionable's quest ids are the Quest row ids without the 0x10000 offset.
+    /// </summary>
+    private List<(string Id, string Name, int Level)> LineQuests()
+    {
+        if (lineCacheJob == jobId && lineCache.Count > 0) return lineCache;
+        var jobsSheet = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.ClassJob>();
+        var abbrs = jobsSheet.Where(j => j.RowId != 0).Select(j => j.Abbreviation.ExtractText()).Where(a => a.Length > 0).ToHashSet();
+        var line = jobsSheet.Where(j => j.RowId != 0 && p.Jobs.SameLine(j.RowId, jobId)).Select(j => j.Abbreviation.ExtractText()).ToHashSet();
+        var flags = typeof(Lumina.Excel.Sheets.ClassJobCategory).GetProperties()
+                        .Where(pr => pr.PropertyType == typeof(bool) && abbrs.Contains(pr.Name)).ToList();
+        var cats = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.ClassJobCategory>();
+        var members = new Dictionary<uint, HashSet<string>>();
+        HashSet<string> Members(uint cat)
+        {
+            if (members.TryGetValue(cat, out var m)) return m;
+            object row = cats.GetRow(cat);
+            return members[cat] = flags.Where(f => (bool)f.GetValue(row)!).Select(f => f.Name).ToHashSet();
+        }
+        lineCache = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.Quest>()
+            .Where(q => q.ClassJobCategory0.RowId > 1 && q.RowId > 0x10000)
+            .Select(q => (q, m: Members(q.ClassJobCategory0.RowId)))
+            .Where(x => x.m.Count > 0 && x.m.IsSubsetOf(line))
+            .Select(x => ((x.q.RowId - 0x10000).ToString(), x.q.Name.ExtractText(), (int)x.q.ClassJobLevel[0]))
+            .Where(x => x.Item2.Length > 0 && !x.Item2.Contains("Relic", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(x => x.Item3).ThenBy(x => int.Parse(x.Item1))
+            .ToList();
+        lineCacheJob = jobId;
+        return lineCache;
+    }
+
     private static int NextQuestLevel(int lvl)
     {
         foreach (var l in QuestLevels) if (l > lvl) return Math.Min(l, 15);
@@ -187,6 +247,8 @@ public sealed class Leveler
         }
         Running = true;
         lastQuestLevel = 0; // the first pass always checks the available quests
+        equipTries = 0;
+        lineCache.Clear();
         Log.Clear();
         Say($"Старт: {job.Abbr} {Level()} → {C.LevelTarget}.");
         Cmd("/afg stop");
@@ -205,19 +267,14 @@ public sealed class Leveler
         if (!Running) return;
         SampleMovement();
         var current = Jobs.CurrentJob();
-        if (current != jobId && step is Step.Decide or Step.Pause)
+        // GLA → PLD after the job quest is the same line: keep leveling the job. (Questionable may also put on the
+        // base class for a class quest — that is the same line too; Decide puts the leveled job back on.)
+        if (current != jobId && step is Step.Decide or Step.Pause && current != 0 && p.Jobs.SameLine(current, jobId)
+            && p.Jobs.GetAny(current) is { } upgraded && Jobs.Gearset(current) >= 0 && PlayerLevel(current) >= PlayerLevel(jobId))
         {
-            // GLA → PLD after the job quest is the same line: keep leveling the job.
-            if (current != 0 && p.Jobs.SameLine(current, jobId) && p.Jobs.GetAny(current) is { } job)
-            {
-                Say($"Класс стал джобой: теперь качаю {job.Abbr} {Level()}.");
-                jobId = current;
-            }
-            else
-            {
-                Stop("Профа сменилась — стоп.");
-                return;
-            }
+            if (p.Jobs.Get(current) != null && p.Jobs.Get(jobId) == null)
+                Say($"Класс стал джобой: теперь качаю {upgraded.Abbr} {Level()}.");
+            jobId = current;
         }
 
         switch (step)
@@ -229,11 +286,30 @@ public sealed class Leveler
 
             case Step.Decide:
             {
+                // Questionable switches classes for quests accepted on another class (seen: GLA → WHM for quest 3267).
+                if (!p.Jobs.SameLine(Jobs.CurrentJob(), jobId) || (Jobs.CurrentJob() != jobId && Jobs.Gearset(jobId) >= 0))
+                {
+                    var gs = Jobs.Gearset(jobId);
+                    if (gs < 0 || equipTries >= 3)
+                    {
+                        Stop($"Не могу вернуть {p.Jobs.GetAny(jobId)?.Abbr}: {(gs < 0 ? "нет гирсета" : "гирсет не надевается")} — стоп.");
+                        return;
+                    }
+                    equipTries++;
+                    Jobs.Equip(gs);
+                    Say($"Возвращаю {p.Jobs.GetAny(jobId)?.Abbr} (гирсет {gs + 1}).");
+                    Go(Step.Pause, "");
+                    afterPause = Step.Decide;
+                    return;
+                }
+                equipTries = 0;
                 var lvl = Level();
                 if (QuestCrossed(lastQuestLevel, lvl))
                 {
-                    Cmd("/qst start");
-                    Go(Step.Quests, $"Уровень {lvl} — Questionable делает класс/джоб-квесты.");
+                    questQueue = LineQuests().Where(q => q.Level <= lvl).ToList();
+                    questTried.Clear();
+                    lastQuestLevel = lvl;
+                    Go(Step.QuestNext, "");
                 }
                 else if (lvl >= C.LevelTarget)
                 {
@@ -256,31 +332,57 @@ public sealed class Leveler
                 return;
             }
 
-            case Step.Quests:
-                if (now - stepAt < TimeSpan.FromSeconds(5)) return;
-                if (!GcFarm.AutoDutyStopped())
+            case Step.QuestNext:
+            {
+                if (now - stepAt < TimeSpan.FromSeconds(2) || Busy) return;
+                // The next quest of this class line that is not done, obtainable and not locked.
+                var next = questQueue.FirstOrDefault(q => !questTried.Contains(q.Id) && !Q("WigglyQuest.IsQuestComplete", q.Id)
+                                                          && !Q("WigglyQuest.IsQuestUnobtainable", q.Id) && !Q("WigglyQuest.IsQuestLocked", q.Id));
+                if (next.Id == null)
                 {
-                    Say("Questionable сам запустил прокачку под MSQ — забираю управление. Выключи в нём «Run AutoDuty Leveling mode when underleveled for MSQ».");
-                    Cmd("/qst stop");
-                    if (!InDuty) Cmd("/autoduty stop");
-                    lastQuestLevel = Level();
+                    var left = questQueue.Where(q => !Q("WigglyQuest.IsQuestComplete", q.Id) && !Q("WigglyQuest.IsQuestUnobtainable", q.Id)).ToList();
+                    if (left.Count > 0) Say($"Квесты линии, которые не сделаны: {string.Join(", ", left.Select(q => $"{q.Name} ({q.Level})"))} — заблокированы или не дошли (beta).");
                     Go(Step.QuestStop, "");
                     return;
                 }
-                if (Idle)
+                questTried.Add(next.Id);
+                if (!Q("WigglyQuest.StartSingleQuest", next.Id))
+                {
+                    Say($"Questionable не взял квест «{next.Name}» — пропускаю.");
+                    return;
+                }
+                currentQuest = next;
+                Go(Step.Quests, $"Квест {p.Jobs.GetAny(jobId)?.Abbr} «{next.Name}» ({next.Level}) — делает Questionable.");
+                return;
+            }
+
+            case Step.Quests:
+                if (now - stepAt < TimeSpan.FromSeconds(5)) return;
+                if (!GcFarm.AutoDutyStopped() && !InDuty)
+                {
+                    Say("Questionable сам запустил прокачку под MSQ — останавливаю. Выключи в нём «Run AutoDuty Leveling mode when underleveled for MSQ».");
+                    QStop();
+                    Cmd("/autoduty stop");
+                    Go(Step.QuestStop, "");
+                    return;
+                }
+                if (Q("WigglyQuest.IsQuestComplete", currentQuest.Id))
+                {
+                    QStop();
+                    Go(Step.QuestNext, $"Квест «{currentQuest.Name}» сделан.");
+                    return;
+                }
+                if (!QRunning() && Idle)
                 {
                     idleSince ??= now;
                     if (now - idleSince < TimeSpan.FromSeconds(Math.Max(10, C.LevelQuestIdleSeconds))) return;
+                    Go(Step.QuestNext, $"Questionable остановился, а квест «{currentQuest.Name}» не сделан — пропускаю (beta).");
+                    return;
                 }
-                else
-                {
-                    idleSince = null;
-                    if (now - stepAt < TimeSpan.FromMinutes(Math.Max(5, C.LevelQuestMaxMinutes))) return;
-                    Say("Квестовая фаза упёрлась в лимит времени, иду дальше.");
-                }
-                Cmd("/qst stop");
-                lastQuestLevel = Level();
-                Go(Step.QuestStop, "");
+                idleSince = null;
+                if (now - stepAt < TimeSpan.FromMinutes(Math.Max(5, C.LevelQuestMaxMinutes))) return;
+                QStop();
+                Go(Step.QuestNext, $"Квест «{currentQuest.Name}» упёрся в лимит времени — пропускаю.");
                 return;
 
             case Step.QuestStop:
