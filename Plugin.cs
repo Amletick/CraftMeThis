@@ -96,6 +96,11 @@ public sealed class Configuration : IPluginConfiguration
     public int LevelAllFrom { get; set; } = 50;
     public int LevelAllStep { get; set; } = 10;
     public string LevelTrustMode { get; set; } = "Trust_Group";
+    /// <summary>Level in AutoDuty's variant dungeons (its "Variant" duty mode) instead of leveling dungeons, from LevelVariantFrom.</summary>
+    public bool LevelVariant { get; set; }
+    public int LevelVariantFrom { get; set; } = 90;
+    /// <summary>Variant dungeon (territory id) to level in; 0 = the newest one AutoDuty allows at the job's level.</summary>
+    public uint LevelVariantTerritory { get; set; }
     public int LevelGcFreeSlots { get; set; } = 25;
     public int LevelQuestIdleSeconds { get; set; } = 45;
     public int LevelQuestMaxMinutes { get; set; } = 300;

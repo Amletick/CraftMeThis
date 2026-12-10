@@ -27,7 +27,7 @@ public sealed class Leveler
     private enum Step
     {
         Decide, QuestStart, QuestNext, Quests, QuestStop, Fates, FateStop, DungeonCfg, DungeonRun, DungeonEnter, DungeonIn,
-        DungeonLeave, AfterEquip, AfterTurnIn, AfterEquip2, RetryEquip, Pause,
+        DungeonLeave, AfterEquip, AfterTurnIn, AfterEquip2, RetryEquip, Pause, VariantCfg, VariantRun,
     }
 
     private readonly Plugin p;
@@ -40,6 +40,11 @@ public sealed class Leveler
     private int fateGoal;
     private List<string> modes = new();
     private int modeIndex, attempt;
+    // Variant dungeon run (AutoDuty's "Variant" duty mode): one dungeon at a time, no leveling mode involved.
+    private bool variant;
+    private uint variantTerritory;
+    private string variantName = "";
+    private int variantFailLevel = -1;
     private Vector3? stallPos;
     private DateTime stallAt;
     private Step afterPause;
@@ -320,6 +325,8 @@ public sealed class Leveler
         Running = true;
         lastQuestLevel = 0; // the first pass always checks the available quests
         equipTries = 0;
+        variant = false;
+        variantFailLevel = -1;
         lineCache.Clear();
         Log.Clear();
         Say($"Старт: {job.Abbr} {Level()} → {C.LevelTarget}.");
@@ -396,12 +403,13 @@ public sealed class Leveler
                     t0 = now;
                     Go(Step.Fates, $"Уровень {lvl} — FATE через Auto FATE Grind до {fateGoal}.");
                 }
+                else if (C.LevelVariant && lvl >= Math.Clamp(C.LevelVariantFrom, 2, 100) && lvl != variantFailLevel)
+                {
+                    Go(Step.VariantCfg, "");
+                }
                 else
                 {
-                    modes = lvl >= 71 ? new() { C.LevelTrustMode, "Support" } : new() { "Support" };
-                    modeIndex = 0;
-                    attempt = 1;
-                    Go(Step.DungeonCfg, "");
+                    EnterDungeon();
                 }
                 return;
             }
@@ -494,9 +502,38 @@ public sealed class Leveler
                 }
                 return;
 
+            case Step.VariantCfg:
+            {
+                var duties = GcFarm.VariantDuties(Level(), out var why);
+                // The dungeon chosen in the settings, otherwise the newest one AutoDuty allows at this level.
+                var duty = duties.FirstOrDefault(d => d.Territory == C.LevelVariantTerritory);
+                if (duty.Territory == 0) duty = duties.FirstOrDefault();
+                if (duty.Territory == 0)
+                {
+                    variantFailLevel = Level();
+                    Say($"Вариант-данж не запустить ({why}) — качаюсь в обычных данжах.");
+                    EnterDungeon();
+                    return;
+                }
+                variant = true;
+                variantTerritory = duty.Territory;
+                variantName = duty.Name;
+                // "/autoduty run" ignores its arguments while AutoDuty's leveling mode is on.
+                Cmd("/autoduty cfg leveling None");
+                Go(Step.VariantRun, $"Уровень {Level()} — вариант-данж «{duty.Name}» через AutoDuty (Variant).");
+                return;
+            }
+
+            case Step.VariantRun:
+                if (now - stepAt < TimeSpan.FromSeconds(1)) return;
+                Cmd($"/autoduty run Variant {variantTerritory} 1");
+                t0 = now;
+                Go(Step.DungeonEnter, "");
+                return;
+
             case Step.DungeonCfg:
                 Cmd($"/autoduty cfg leveling {modes[modeIndex]}");
-                Go(Step.DungeonRun, $"Уровень {Level()} — данж через AutoDuty ({modes[modeIndex]}).");
+                Go(Step.DungeonRun, $"Уровень {Level()} — данж через AutoDuty ({ModeText()}).");
                 return;
 
             case Step.DungeonRun:
@@ -512,10 +549,12 @@ public sealed class Leveler
                 {
                     stallPos = null;
                     Go(Step.DungeonIn, "");
-                    Now = $"AutoDuty проходит данж ({modes[modeIndex]}), уровень {Level()}.";
+                    Now = $"AutoDuty проходит данж ({ModeText()}), уровень {Level()}.";
                     return;
                 }
-                if ((now - t0 > TimeSpan.FromSeconds(20) && GcFarm.AutoDutyStopped() && !Busy) || now - t0 > TimeSpan.FromMinutes(3))
+                // RegisterVariantDuty opens the VVD finder, picks the dungeon and confirms it, so give it longer.
+                var giveUp = TimeSpan.FromSeconds(variant ? 60 : 20);
+                if ((now - t0 > giveUp && GcFarm.AutoDutyStopped() && !Busy) || now - t0 > TimeSpan.FromMinutes(variant ? 5 : 3))
                 {
                     if (!GcFarm.AutoDutyStopped()) Cmd("/autoduty stop");
                     NoEntry();
@@ -525,7 +564,7 @@ public sealed class Leveler
             case Step.DungeonIn:
                 if (InDuty || !GcFarm.AutoDutyStopped() || Busy)
                 {
-                    Now = $"AutoDuty проходит данж ({modes[modeIndex]}), уровень {Level()}.";
+                    Now = $"AutoDuty проходит данж ({ModeText()}), уровень {Level()}.";
                     if (now - t0 > TimeSpan.FromMinutes(Math.Max(30, C.LevelDungeonMaxMinutes)))
                     {
                         Cmd("/autoduty stop");
@@ -581,8 +620,28 @@ public sealed class Leveler
         }
     }
 
+    private string ModeText() => variant ? "Variant" : modeIndex < modes.Count ? modes[modeIndex] : "Support";
+
+    /// <summary>Regular leveling dungeons through AutoDuty's leveling mode (Support, or Trust from 71).</summary>
+    private void EnterDungeon()
+    {
+        variant = false;
+        modes = Level() >= 71 ? new() { C.LevelTrustMode, "Support" } : new() { "Support" };
+        modeIndex = 0;
+        attempt = 1;
+        Go(Step.DungeonCfg, "");
+    }
+
     private void NoEntry()
     {
+        if (variant)
+        {
+            variantFailLevel = Level();
+            variant = false;
+            Say($"AutoDuty не смог запустить вариант-данж «{variantName}» — качаюсь в обычных данжах.");
+            EnterDungeon();
+            return;
+        }
         Say($"AutoDuty не смог зайти в данж в режиме {modes[modeIndex]}.");
         modeIndex++;
         if (modeIndex < modes.Count) { Go(Step.DungeonCfg, ""); return; }

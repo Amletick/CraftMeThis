@@ -170,6 +170,90 @@ public sealed class GcFarm
     }
 
     /// <summary>
+    /// AutoDuty's variant dungeons (ContentHelper.DictionaryContent entries carrying the Variant duty mode), newest first,
+    /// that its own CanRun allows at this level (unlocked, path file, item level). Same reflection as <see cref="RunnableDuties"/>.
+    /// </summary>
+    public static List<(uint Territory, string Name, int Level)> VariantDuties(int level, out string why)
+    {
+        why = "";
+        var list = new List<(uint, string, int, int)>();
+        try
+        {
+            var asm = AutoDutyAssembly();
+            if (asm == null) { why = "AutoDuty не загружен"; return new(); }
+            var helper = asm.GetType("AutoDuty.Helpers.ContentHelper");
+            var contents = helper?.GetProperty("DictionaryContent", AnyStatic)?.GetValue(null) as System.Collections.IDictionary;
+            var canRun = helper?.GetMethods(AnyStatic).FirstOrDefault(m => m.Name == "CanRun");
+            var modeType = asm.GetType("AutoDuty.Data.Enums+DutyMode");
+            if (contents == null || canRun == null || modeType == null)
+            {
+                why = "у AutoDuty не нашёл вариант-данжи — возможно, изменилась его версия";
+                return new();
+            }
+            var mode = Enum.Parse(modeType, "Variant");
+            var flag = Convert.ToInt64(mode);
+            var ps = canRun.GetParameters();
+            var pub = BindingFlags.Instance | BindingFlags.Public;
+            foreach (var c in contents.Values)
+            {
+                if (c == null) continue;
+                var t = c.GetType();
+                var modes = t.GetProperty("DutyModes", pub)?.GetValue(c);
+                if (modes == null || (Convert.ToInt64(modes) & flag) == 0) continue;
+                var args = new object?[ps.Length];
+                args[0] = c;
+                if (ps.Length > 1) args[1] = Convert.ChangeType(level, ps[1].ParameterType);
+                if (ps.Length > 2) args[2] = mode;
+                for (var k = 3; k < ps.Length; k++) args[k] = ps[k].HasDefaultValue ? ps[k].DefaultValue : null;
+                if (canRun.Invoke(null, args) is not true) continue;
+                var tt = t.GetProperty("TerritoryType", pub)?.GetValue(c) is uint u ? u : 0;
+                var name = t.GetProperty("Name", pub)?.GetValue(c) as string ?? $"#{tt}";
+                var lvl = t.GetProperty("ClassJobLevelRequired", pub)?.GetValue(c) is byte b ? b : 0;
+                var idx = t.GetProperty("VVDIndex", pub)?.GetValue(c) is int i ? i : 0;
+                if (tt != 0) list.Add((tt, name, lvl, idx));
+            }
+            if (list.Count == 0) why = $"ни один вариант-данж не пускает на уровне {level} (не открыт, мало ilvl или нет файла пути)";
+        }
+        catch (Exception ex)
+        {
+            why = (ex as TargetInvocationException)?.InnerException?.Message ?? ex.Message;
+        }
+        return list.OrderByDescending(d => d.Item4).ThenByDescending(d => d.Item1)
+                   .Select(d => (d.Item1, d.Item2, d.Item3)).ToList();
+    }
+
+    /// <summary>All variant dungeons AutoDuty knows, newest first (for the settings combo; CanRun is not used here).</summary>
+    public static List<(uint Territory, string Name, int Level, uint ItemLevel)> AllVariantDuties()
+    {
+        var list = new List<(uint, string, int, uint, int)>();
+        try
+        {
+            var asm = AutoDutyAssembly();
+            var contents = asm?.GetType("AutoDuty.Helpers.ContentHelper")?.GetProperty("DictionaryContent", AnyStatic)?.GetValue(null) as System.Collections.IDictionary;
+            if (contents == null) return new();
+            var pub = BindingFlags.Instance | BindingFlags.Public;
+            foreach (var c in contents.Values)
+            {
+                if (c == null) continue;
+                var t = c.GetType();
+                var idx = t.GetProperty("VVDIndex", pub)?.GetValue(c) is int i ? i : -1;
+                if (idx < 0) continue;
+                var tt = t.GetProperty("TerritoryType", pub)?.GetValue(c) is uint u ? u : 0;
+                var name = t.GetProperty("Name", pub)?.GetValue(c) as string ?? $"#{tt}";
+                var lvl = t.GetProperty("ClassJobLevelRequired", pub)?.GetValue(c) is byte b ? b : 0;
+                var ilvl = t.GetProperty("ItemLevelRequired", pub)?.GetValue(c) is uint il ? il : 0;
+                if (tt != 0) list.Add((tt, name, lvl, ilvl, idx));
+            }
+        }
+        catch
+        {
+            // AutoDuty missing or changed: empty list, the run falls back to the newest runnable one
+        }
+        return list.OrderByDescending(d => d.Item5).ThenByDescending(d => d.Item1)
+                   .Select(d => (d.Item1, d.Item2, d.Item3, d.Item4)).ToList();
+    }
+
+    /// <summary>
     /// All dungeons of AutoDuty's leveling list with their level and item level (for the settings combo; CanRun is not
     /// used here because it rejects everything while a crafter is equipped).
     /// </summary>

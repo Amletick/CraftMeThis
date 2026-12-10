@@ -850,6 +850,34 @@ public sealed class MainWindow : Window
                 if (ImGui.Selectable(mode, c.LevelTrustMode == mode)) { c.LevelTrustMode = mode; p.SaveConfig(); }
             ImGui.EndCombo();
         }
+        var variantOn = c.LevelVariant;
+        if (ImGui.Checkbox("С 90 качаться в вариант-данже (AutoDuty Variant)", ref variantOn)) { c.LevelVariant = variantOn; p.SaveConfig(); }
+        if (c.LevelVariant)
+        {
+            ImGui.SetNextItemWidth(120);
+            var from = c.LevelVariantFrom;
+            if (ImGui.InputInt("Вариант-данж с уровня", ref from)) { c.LevelVariantFrom = Math.Clamp(from, 2, 100); p.SaveConfig(); }
+            if (variantDuties == null || ImGui.IsWindowAppearing()) variantDuties = GcFarm.AllVariantDuties();
+            var chosenVariant = variantDuties.FirstOrDefault(d => d.Territory == c.LevelVariantTerritory);
+            var previewVariant = c.LevelVariantTerritory == 0 || chosenVariant.Territory == 0
+                ? "последний доступный"
+                : $"{chosenVariant.Name} (ур. {chosenVariant.Level}, ilvl {chosenVariant.ItemLevel})";
+            ImGui.SetNextItemWidth(320);
+            if (ImGui.BeginCombo("Вариант-данж", previewVariant))
+            {
+                if (ImGui.Selectable("последний доступный", c.LevelVariantTerritory == 0)) { c.LevelVariantTerritory = 0; p.SaveConfig(); }
+                foreach (var d in variantDuties)
+                {
+                    ImGui.PushID((int)d.Territory);
+                    if (ImGui.Selectable($"{d.Name} (ур. {d.Level})", c.LevelVariantTerritory == d.Territory)) { c.LevelVariantTerritory = d.Territory; p.SaveConfig(); }
+                    else if (ImGui.IsItemHovered()) ImGui.SetTooltip($"ilvl {d.ItemLevel}");
+                    ImGui.PopID();
+                }
+                ImGui.EndCombo();
+            }
+            if (variantDuties.Count == 0) ImGui.TextColored(Ui.Warn, "Список вариант-данжей AutoDuty не прочитался (AutoDuty не загружен или изменилась его версия).");
+            ImGui.TextColored(Ui.Muted, "Пробег: /autoduty run Variant <данж> 1 (уровневой прокачки AutoDuty при этом выключается). Нужно, чтобы данж был открыт и проходил по уровню/ilvl. Если AutoDuty не запустил его — перехожу на обычные данжи до следующего уровня.");
+        }
         void Int(string label, int value, Action<int> set, int min, int max)
         {
             ImGui.SetNextItemWidth(120);
@@ -1081,6 +1109,7 @@ public sealed class MainWindow : Window
     // ---------------------------------------------------------------- settings
 
     private System.Collections.Generic.List<(uint Territory, string Name, int Level, uint ItemLevel)>? gcDuties;
+    private System.Collections.Generic.List<(uint Territory, string Name, int Level, uint ItemLevel)>? variantDuties;
     private (int Free, int Need) space;
     private DateTime spaceAt = DateTime.MinValue;
 
